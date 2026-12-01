@@ -1,0 +1,9 @@
+---
+title: "TVD Dashboard | WHO African Region"
+---
+
+<div class="portal">
+<h2>NTD Programme Performance and 2030 Roadmap Progress</h2>
+<p>WHO African Region · 47 Member States</p>
+<div class="tiles"><section class="tile"><h2>NTD Roadmap 2030</h2><p>Progress towards elimination, control and cross-cutting targets.</p><a href="roadmap_2030.html">Access dashboard</a></section><section class="tile"><h2>Programme Indicators</h2><p>Monitoring epidemiological and programmatic indicators.</p><a href="programme_indicators.html">Access dashboard</a></section></div>
+<footer>Data sources and methodology: see each report. Publish only approved data.</footer></div>
