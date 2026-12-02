@@ -2484,19 +2484,77 @@ sont recalculés dans ce rapport HTML à chaque modification des filtres.
   const renderTrendCharts = data => {
     const root=document.getElementById("report-disease-trends");root.replaceChildren();
     const groups=new Map();
+    const nomaStageTotals=new Map();
     data.filter(row=>!row.is_endemicity&&row.value!=null&&Number.isFinite(Number(row.value))&&Number.isFinite(Number(row.year))).forEach(row=>{
       const disease=text(row.disease)||"Maladie non renseignée", code=text(row.indicator_code), name=text(row.indicator)||"Indicateur non renseigné", key=`${code}\u0000${name}`;
       if(!groups.has(disease))groups.set(disease,new Map());const indicators=groups.get(disease);
       if(!indicators.has(key))indicators.set(key,{label:name,values:new Map(),countries:new Map()});
       const item=indicators.get(key),series=item.values,year=Number(row.year),country=text(row.country),value=Number(row.value);series.set(year,(series.get(year)||0)+value);item.countries.set(country,(item.countries.get(country)||0)+value);
       if(!item.countryYears)item.countryYears=new Map();if(!item.countryYears.has(country))item.countryYears.set(country,new Map());const countrySeries=item.countryYears.get(country);countrySeries.set(year,(countrySeries.get(year)||0)+value);
+      const indicatorKey=`${code} ${name}`.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+      const nomaDisease=/noma/.test(disease.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase());
+      const newClinicallyConfirmed=/new/.test(indicatorKey)&&/clinically/.test(indicatorKey)&&/confirm/.test(indicatorKey);
+      const nomaStageMatch=indicatorKey.match(/(?:stage|stade)[ _-]*([1-5])/);
+      const nomaStage=Boolean(nomaStageMatch);
+      if(nomaDisease&&nomaStage){item.isNomaStage=true;item.nomaStageNumber=Number(nomaStageMatch[1]);}
+      if(nomaDisease&&newClinicallyConfirmed&&nomaStage&&(year===2024||year===2025)){
+        if(!nomaStageTotals.has(disease))nomaStageTotals.set(disease,{label:language()==="en"?"Total new clinically confirmed cases (Stages 1–5)":"Total des nouveaux cas cliniquement confirmés (stades 1–5)",values:new Map(),countries:new Map(),countryYears:new Map(),isNomaTotal:true});
+        const total=nomaStageTotals.get(disease);total.values.set(year,(total.values.get(year)||0)+value);total.countries.set(country,(total.countries.get(country)||0)+value);
+        if(!total.countryYears.has(country))total.countryYears.set(country,new Map());const countryValues=total.countryYears.get(country);countryValues.set(year,(countryValues.get(year)||0)+value);
+      }
     });
+    nomaStageTotals.forEach((series,disease)=>groups.get(disease)?.set(`__noma_total_clinically_confirmed__`,series));
     if(!groups.size){root.textContent=t("noSeries");return;}
     const ns="http://www.w3.org/2000/svg";
     groups.forEach((indicators,disease)=>{
       const card=document.createElement("section");card.className="report-disease-chart";card.dataset.navTrendDisease=normalizeMapCountryName(disease);const heading=document.createElement("h4");heading.textContent=`${t("annualTrend")} — ${disease}`;card.appendChild(heading);
       const grid=document.createElement("div");grid.className="report-chart-grid";
-      const ranked=[...indicators.values()].sort((a,b)=>[...b.values.values()].reduce((s,v)=>s+Math.abs(v),0)-[...a.values.values()].reduce((s,v)=>s+Math.abs(v),0)).slice(0,8);
+      const allRanked=[...indicators.values()].sort((a,b)=>[...b.values.values()].reduce((s,v)=>s+Math.abs(v),0)-[...a.values.values()].reduce((s,v)=>s+Math.abs(v),0));
+      const ranked=allRanked.filter(series=>series.isNomaTotal||series.isNomaStage||allRanked.indexOf(series)<8);
+      if(/noma/i.test(disease)){
+        const stageSeries=[...indicators.values()].filter(series=>series.isNomaStage&&series.nomaStageNumber).map(series=>({stage:series.nomaStageNumber,series})).sort((a,b)=>a.stage-b.stage);
+        if(stageSeries.length){
+          const panel=document.createElement("div");panel.className="report-indicator-chart report-noma-stage-chart";
+          const title=document.createElement("div");title.className="report-indicator-chart-title";title.textContent=language()==="en"?"New clinically confirmed cases by Noma stage":"Nouveaux cas cliniquement confirmés par stade de Noma";panel.appendChild(title);
+          const chart=document.createElementNS(ns,"svg");chart.setAttribute("viewBox","0 0 760 360");chart.setAttribute("role","img");chart.setAttribute("aria-label",title.textContent);chart.style.width="100%";chart.style.height="auto";
+          const years=[2024,2025],colors=["#0784C4","#F15A29","#79A342","#8B6BB1","#E0A526"],left=68,right=560,barHeight=20,rowGap=8,groupGap=22,groupHeight=stageSeries.length*(barHeight+rowGap),maxValue=Math.max(1,...years.flatMap(year=>stageSeries.map(item=>Number(item.series.values.get(year))||0)));
+          const addText=(x,y,value,attrs={})=>{const node=document.createElementNS(ns,"text");node.setAttribute("x",x);node.setAttribute("y",y);node.textContent=value;Object.entries(attrs).forEach(([key,val])=>node.setAttribute(key,val));chart.appendChild(node);};
+          years.forEach((year,index)=>{
+            const groupTop=34+index*(groupHeight+groupGap);
+            addText(left,groupTop,String(year),{"font-size":"15","font-weight":"700","fill":"#263746"});
+            stageSeries.forEach((item,stageIndex)=>{
+              const value=Number(item.series.values.get(year))||0,y=groupTop+16+stageIndex*(barHeight+rowGap),width=value/maxValue*(right-left),rect=document.createElementNS(ns,"rect");
+              rect.setAttribute("x",left);rect.setAttribute("y",y);rect.setAttribute("width",Math.max(0,width));rect.setAttribute("height",barHeight);rect.setAttribute("fill",colors[(item.stage-1)%colors.length]);
+              const tip=document.createElementNS(ns,"title");tip.textContent=`Stage ${item.stage} · ${year}: ${numberText(value,{maximumFractionDigits:1})}`;rect.appendChild(tip);chart.appendChild(rect);
+              const stageLabel=language()==="en"?`Stage ${item.stage}`:`Stade ${item.stage}`;
+              addText(Math.min(right+10,left+width+10),y+barHeight/2+5,`${stageLabel} (${numberText(value,{maximumFractionDigits:0})})`,{"font-size":"12","font-weight":"600","fill":"#263746"});
+            });
+          });
+          chart._exportRows=[[language()==="en"?"Year":"Année",language()==="en"?"Clinical stage":"Stade clinique",language()==="en"?"New confirmed cases":"Nouveaux cas confirmés"],...years.flatMap(year=>stageSeries.map(item=>[year,item.stage,numberText(Number(item.series.values.get(year))||0,{maximumFractionDigits:1})]))];
+          const chartMode=document.createElement("div");chartMode.className="report-trend-mode";chartMode.appendChild(chart);
+          const tableMode=document.createElement("div");tableMode.className="report-trend-mode report-trend-table-mode";tableMode.hidden=true;
+          const yearlyTotals=years.map(year=>stageSeries.reduce((sum,item)=>sum+(Number(item.series.values.get(year))||0),0));
+          const leadingStages=years.map(year=>stageSeries.map(item=>({stage:item.stage,value:Number(item.series.values.get(year))||0})).sort((a,b)=>b.value-a.value)[0]);
+          const change=yearlyTotals[1]-yearlyTotals[0],changeText=yearlyTotals[0]===0?(language()==="en"?"percentage change cannot be calculated because the 2024 total is zero":"le pourcentage d’évolution ne peut pas être calculé car le total 2024 est nul"):`${change>0?"+":""}${numberText(change/yearlyTotals[0]*100,{maximumFractionDigits:1})}%`;
+          const narrative=document.createElement("p");narrative.className="report-narrative";
+          narrative.textContent=language()==="en"?`Across the displayed clinical stages, ${numberText(yearlyTotals[0],{maximumFractionDigits:0})} new clinically confirmed cases were reported in 2024 and ${numberText(yearlyTotals[1],{maximumFractionDigits:0})} in 2025 (${change>0?"increase":change<0?"decrease":"no change"} of ${numberText(Math.abs(change),{maximumFractionDigits:0})}; ${changeText}). Stage ${leadingStages[0]?.stage??"—"} had the highest count in 2024 and Stage ${leadingStages[1]?.stage??"—"} in 2025. These are reported totals across the selected data and may be affected by reporting completeness.`:`Pour l’ensemble des stades cliniques affichés, ${numberText(yearlyTotals[0],{maximumFractionDigits:0})} nouveaux cas cliniquement confirmés ont été rapportés en 2024 et ${numberText(yearlyTotals[1],{maximumFractionDigits:0})} en 2025 (${change>0?"hausse":change<0?"baisse":"aucune évolution"} de ${numberText(Math.abs(change),{maximumFractionDigits:0})} cas ; ${changeText}). Le stade ${leadingStages[0]?.stage??"—"} présente l’effectif le plus élevé en 2024 et le stade ${leadingStages[1]?.stage??"—"} en 2025. Ces totaux décrivent les données rapportées et peuvent varier selon la complétude du rapportage.`;
+          chartMode.appendChild(narrative);
+          const exportHeaders=[language()==="en"?"Year":"Année",language()==="en"?"Clinical stage":"Stade clinique",language()==="en"?"New clinically confirmed cases":"Nouveaux cas cliniquement confirmés"];
+          const exportRows=[exportHeaders,...years.flatMap(year=>stageSeries.map(item=>[String(year),String(item.stage),numberText(Number(item.series.values.get(year))||0,{maximumFractionDigits:1})]))];
+          const table=document.createElement("table");table.className="report-live-table report-trend-table";table._exportRows=exportRows;
+          const tableHead=table.createTHead().insertRow();exportHeaders.forEach(value=>{const th=document.createElement("th");th.textContent=value;tableHead.appendChild(th);});
+          const tableBody=table.createTBody();exportRows.slice(1).forEach(values=>{const tr=tableBody.insertRow();values.forEach(value=>{const td=tr.insertCell();td.textContent=value;});});
+          const tableWrap=document.createElement("div");tableWrap.className="report-live-table-wrap";tableWrap.appendChild(table);tableMode.appendChild(tableWrap);
+          const controls=document.createElement("div");controls.className="report-trend-view-tabs";controls.setAttribute("role","tablist");controls.setAttribute("aria-label",title.textContent);
+          const makeStageTab=(label,icon,active)=>{const button=document.createElement("button");button.type="button";button.title=label;button.setAttribute("aria-label",label);button.setAttribute("aria-pressed",String(active));button.innerHTML=icon;controls.appendChild(button);return button;};
+          const chartTab=makeStageTab(language()==="en"?"Chart":"Graphique",'<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="3" y="12" width="4" height="9" rx="1"/><rect x="10" y="7" width="4" height="14" rx="1"/><rect x="17" y="3" width="4" height="18" rx="1"/></svg>',true);
+          const tableTab=makeStageTab(language()==="en"?"Table":"Tableau",'<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 9h18M3 14h18M9 4v16m6-16v16"/></svg>',false);
+          chartTab.addEventListener("click",()=>{chartMode.hidden=false;tableMode.hidden=true;chartTab.setAttribute("aria-pressed","true");tableTab.setAttribute("aria-pressed","false");});
+          tableTab.addEventListener("click",()=>{chartMode.hidden=true;tableMode.hidden=false;chartTab.setAttribute("aria-pressed","false");tableTab.setAttribute("aria-pressed","true");});
+          addTrendExportTools(controls,()=>tableMode.hidden?chart:table);
+          panel.append(controls,chartMode,tableMode);grid.appendChild(panel);
+        }
+      }
       ranked.forEach(series=>{
         const panel=document.createElement("div");panel.className="report-indicator-chart";const title=document.createElement("div");title.className="report-indicator-chart-title";title.textContent=series.label;panel.appendChild(title);
         const pairs=[...series.values.entries()].sort((a,b)=>a[0]-b[0]),years=pairs.map(pair=>pair[0]),vals=pairs.map(pair=>pair[1]),leadingCountry=[...series.countries.entries()].map(([country,value])=>({country,value})).sort((a,b)=>b.value-a.value)[0];
